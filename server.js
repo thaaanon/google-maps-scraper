@@ -84,16 +84,23 @@ app.get('/scrape', async (req, res) => {
     const browser = await puppeteer.launch(launchOptions);
     const page = await browser.newPage();
     
+    // Increase timeout to 90 seconds for slow loading
+    page.setDefaultNavigationTimeout(90000);
+    
     await page.setViewport({ width: 1280, height: 800 });
     await page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36');
     
+    // Use 'domcontentloaded' instead of 'networkidle2' - faster for Google Maps
     await page.goto(url, { 
-      waitUntil: 'networkidle2',
-      timeout: 30000 
+      waitUntil: 'domcontentloaded',
+      timeout: 90000 
     });
 
-    await page.waitForSelector('h1', { timeout: 10000 });
-    await new Promise(resolve => setTimeout(resolve, 2000));
+    // Wait for the main heading to appear
+    await page.waitForSelector('h1', { timeout: 15000 });
+    
+    // Give extra time for rating/review elements to load
+    await new Promise(resolve => setTimeout(resolve, 3000));
     
     const data = await page.evaluate(() => {
       const nameElement = document.querySelector('h1');
