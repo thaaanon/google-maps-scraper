@@ -50,15 +50,22 @@ app.get('/scrape', async (req, res) => {
     });
   }
 
+  const timeoutId = setTimeout(() => {
+    if (!res.headersSent) {
+      res.status(504).json({
+        success: false,
+        error: 'Scraping timeout. Try again.'
+      });
+    }
+  }, 25000);
+
   try {
     console.log('Starting scrape for:', url);
     console.log('Environment:', isProduction ? 'Production' : 'Local');
     
-    // Configure browser launch options based on environment
     let launchOptions;
     
     if (isProduction) {
-      // Production: Use @sparticuz/chromium
       launchOptions = {
         args: chromium.args,
         defaultViewport: chromium.defaultViewport,
@@ -66,7 +73,6 @@ app.get('/scrape', async (req, res) => {
         headless: chromium.headless,
       };
     } else {
-      // Local: Use regular puppeteer with downloaded Chrome
       launchOptions = {
         headless: true,
         args: [
@@ -84,29 +90,44 @@ app.get('/scrape', async (req, res) => {
     const browser = await puppeteer.launch(launchOptions);
     const page = await browser.newPage();
     
-    // Increase timeout to 90 seconds for slow loading
-    page.setDefaultNavigationTimeout(90000);
+    page.setDefaultNavigationTimeout(60000);
     
     await page.setViewport({ width: 1280, height: 800 });
     await page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36');
     
-    // Use 'domcontentloaded' instead of 'networkidle2' - faster for Google Maps
     await page.goto(url, { 
       waitUntil: 'domcontentloaded',
-      timeout: 90000 
+      timeout: 60000 
     });
 
-    // Wait for the main heading to appear
-    await page.waitForSelector('h1', { timeout: 15000 });
+    // Wait for MULTIPLE possible selectors (Google Maps structure varies)
+    try {
+      await Promise.race([
+        page.waitForSelector('h1', { timeout: 10000 }),
+        page.waitForSelector('[role="main"]', { timeout: 10000 }),
+        page.waitForSelector('div.F7nice', { timeout: 10000 })
+      ]);
+    } catch (e) {
+      console.log('Main selectors not found, continuing anyway...');
+    }
     
-    // Give extra time for rating/review elements to load
+    // Extra wait for dynamic content
     await new Promise(resolve => setTimeout(resolve, 3000));
     
     const data = await page.evaluate(() => {
-      const nameElement = document.querySelector('h1');
-      const name = nameElement ? nameElement.innerText : null;
+      // Get place name (try multiple selectors)
+      let name = null;
+      const nameElement1 = document.querySelector('h1');
+      if (nameElement1) name = nameElement1.innerText;
+      
+      if (!name) {
+        const nameElement2 = document.querySelector('h1.DUwDvf');
+        if (nameElement2) name = nameElement2.innerText;
+      }
 
+      // Get rating (multiple methods)
       let rating = null;
+      
       const ratingElement1 = document.querySelector('span.ceNzKf[aria-label*="stars"]');
       if (ratingElement1) {
         const ratingText = ratingElement1.getAttribute('aria-label');
@@ -115,7 +136,7 @@ app.get('/scrape', async (req, res) => {
       
       if (!rating) {
         const ratingElement2 = document.querySelector('div.F7nice span[aria-hidden="true"]');
-        if (ratingElement2) {
+        if (ratingElement2 && ratingElement2.innerText) {
           rating = parseFloat(ratingElement2.innerText);
         }
       }
@@ -128,6 +149,7 @@ app.get('/scrape', async (req, res) => {
         }
       }
 
+      // Get review count
       const reviewElement = document.querySelector('span[aria-label*="reviews"]');
       const reviewText = reviewElement ? reviewElement.getAttribute('aria-label') : null;
       const reviewCount = reviewText ? parseInt(reviewText.replace(/[^\d]/g, '')) : null;
@@ -136,20 +158,28 @@ app.get('/scrape', async (req, res) => {
     });
 
     await browser.close();
+    clearTimeout(timeoutId);
+    
     console.log('Scrape successful:', data);
 
-    res.json({
-      success: true,
-      data: data,
-      scrapedAt: new Date().toISOString()
-    });
+    if (!res.headersSent) {
+      res.json({
+        success: true,
+        data: data,
+        scrapedAt: new Date().toISOString()
+      });
+    }
 
   } catch (error) {
+    clearTimeout(timeoutId);
     console.error('Scraping error:', error);
-    res.status(500).json({
-      success: false,
-      error: error.message
-    });
+    
+    if (!res.headersSent) {
+      res.status(500).json({
+        success: false,
+        error: error.message
+      });
+    }
   }
 });
 
